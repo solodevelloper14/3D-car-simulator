@@ -1,10 +1,10 @@
 from ursina import *
 from ursina.shaders import basic_lighting_shader
-from math import sqrt, radians, degrees, atan, atan2,sin,cos,pi
+from math import sqrt, radians, degrees, atan, atan2,sin,cos,pi,hypot
 import json
 from panda3d.core import MaterialAttrib, TransparencyAttrib
 
-app = Ursina(icon="icon.ico")
+app = Ursina(icon="icon.ico",vsync=True)
 window.title = 'Car Simulator'
 window.borderless = False
 window.exit_button.visible = False
@@ -15,15 +15,13 @@ window.cog_button.enabled = False
 dots=[tuple(p) for p in json.load(open("track.json"))]
 road_width = 14
 # Земля
-Entity(model='plane', scale=4000, texture='grass',
-       texture_scale=(4000,4000), color=rgb(0, 130, 0), y=-0.1)
+Entity(model='plane', scale=4000, texture='grass',texture_scale=(4000,4000), color=rgb(0, 130, 0), y=-0.1)
 asphalt_texture = load_texture('textures/asphalt.jpg', filtering='mipmap')
 finish_texture=load_texture('textures/finish.png')
 (fx, fz), (fx1, fz1) = dots[0], dots[1]
 finish=Entity(model='quad',texture=finish_texture,position=(fx, 0.02, fz),rotation=(90, degrees(atan2(fx1 - fx, fz1 - fz)), 0),scale=(road_width, 4),)   #повернута вздовж дороги
 # Машина
 car = Entity()
-car.collider = BoxCollider(car, center=(0, 0.5, 0), size=(1.9, 1, 4.6))
 body = Entity(parent=car, model='models/porsche_911_gt3/scene.gltf', rotation_y=180)
 body.shader=basic_lighting_shader
 #Освітлення
@@ -80,6 +78,8 @@ for key, d in corners.items():
     for p in d['caliper']:
         p.wrt_reparent_to(steer_pivot)
     wheels[key] = (steer_pivot, spin)
+for p in interior:
+    p.hide()
 STEER_DEADZONE = 0.1
 TRIGGER_DEADZONE = 0.02
 def apply_deadzone(v, dz):
@@ -87,19 +87,25 @@ def apply_deadzone(v, dz):
         return 0
     sign = 1 if v > 0 else -1
     return sign * (abs(v) - dz) / (1 - dz)
-
+STEER_RATE = 2.5
+RETURN_RATE = 5#повернення до центру
+kb_steer_pos = 0
+def smooth_steer(target, dt):
+    global kb_steer_pos
+    returning = kb_steer_pos != 0 and target*kb_steer_pos <= 0
+    max_change = (RETURN_RATE if returning else STEER_RATE) * dt
+    kb_steer_pos += clamp(target - kb_steer_pos, -max_change, max_change)
+    return kb_steer_pos
 def analyze_input():
     # клавіатура
-    kb_steer = held_keys['d'] - held_keys['a']
+    kb_steer = smooth_steer(held_keys['d'] - held_keys['a'], time.dt)
     kb_throttle = held_keys['w']
     kb_brake = held_keys['s']
-
     #контроллер
     pad_steer = apply_deadzone(held_keys['gamepad left stick x'], STEER_DEADZONE)
     pad_steer = (1 if pad_steer > 0 else -1) * abs(pad_steer) ** 1.5
     pad_throttle = apply_deadzone(held_keys['gamepad right trigger'], TRIGGER_DEADZONE)
     pad_brake = apply_deadzone(held_keys['gamepad left trigger'], TRIGGER_DEADZONE)
-
     steer = kb_steer if abs(kb_steer) > abs(pad_steer) else pad_steer
     throttle = max(kb_throttle, pad_throttle)
     brake = max(kb_brake, pad_brake)
@@ -133,118 +139,74 @@ for i in range(n):
     triangles.append((a, d, c))
 road = Entity(model=Mesh(vertices=vert, triangles=triangles, uvs=uvs, mode='triangle'), texture=asphalt_texture, double_sided=True)
 #Відбійники вздовж країв траси
-BARRIER_SPC = 4
-BARRIER_OFFSET = road_width/2+10
-BARRIER_NATIVE_LENGTH = 1.4396947622299194 * 2
-BARRIER_STRAIGHT_ANGLE = 2
-BARRIER_TOTAL_ANGLE = 5
-BARRIER_STRAIGHT_DEVIATION = 1.0
-BARRIER_STRAIGHT_MIN_SEGMENTS = 15
-barriers = []
-def add_stretched_barriers(ax, az, bx, bz):
-    dx, dz = bx - ax, bz - az
-    segment_length = sqrt(dx * dx + dz * dz)
-    if segment_length == 0:
-        return
-    dx/=segment_length
-    dz/=segment_length
-    n_x,n_z = dz, -dx
-    yaw=degrees(atan2(dx, dz)) + 90
-    cx=(ax+bx)/2
-    cz=(az+bz)/2
-    scale_x = segment_length / BARRIER_NATIVE_LENGTH
+BARRIER_OFFSET = road_width/2 + 10
+BARRIER_NATIVE_LENGTH=1.4396947622299194*2#довжина моделі відбійника
+BARRIER_SCALE = 1.5
+CHUNK_SIZE = 40
+def offset_line(side):#Точки лінії, зміщеної від осі траси вбік
+    points = []
+    for i in range(n):
+        x, z = dots[i]
+        px, pz = dots[i-1]
+        qx, qz = dots[(i+1) % n]
+        dx, dz = qx - px, qz - pz
+        length = hypot(dx, dz)
+        shift = BARRIER_OFFSET * side / length
+        points.append((x + dz*shift, z - dx*shift))
+    return points
+def resample(points, target):#Ділить замкнену лінію на рівні відрізки
+    closed = points + [points[0]]
+    lengths = [hypot(closed[i+1][0] - closed[i][0], closed[i+1][1] - closed[i][1])
+               for i in range(len(points))]
+    total = sum(lengths)
+    count = round(total / target)
+    step = total / count
+    result = []
+    i=0
+    passed=0
+    for k in range(count):
+        d = k * step
+        while passed + lengths[i] < d:
+            passed += lengths[i]
+            i += 1
+        part = (d - passed) / lengths[i]
+        (ax, az), (bx, bz) = closed[i], closed[i+1]
+        result.append((ax + (bx - ax)*part, az + (bz - az)*part))
+    return result
+def build_barriers():
+    stamp = Entity(model='models/barrier/scene.gltf')
     for side in (-1, 1):
-        b = Entity(model='models/barrier/scene.gltf',position=(cx+n_x*BARRIER_OFFSET*side,0,cz+n_z*BARRIER_OFFSET*side),rotation_y=yaw,scale=(scale_x, 1.5, 1.5), collider='box', shader=basic_lighting_shader)
-        b.wall_n = (-n_x * side, -n_z * side)
-        barriers.append(b)
-def add_segment_barriers(ax, az, bx, bz):
-    dx, dz = bx - ax, bz - az
-    segment_length = sqrt(dx * dx + dz * dz)
-    if segment_length == 0:
-        return
-    dx /= segment_length
-    dz /= segment_length
-    n_x, n_z = dz, -dx
-    yaw = degrees(atan2(dx, dz)) + 90
-    count = int(segment_length // BARRIER_SPC)
-    for j in range(count + 1):
-        distance = j * BARRIER_SPC
-        if distance > segment_length:
-            break
-        x = ax + dx * distance
-        z = az + dz * distance
-        for side in (-1, 1):
-            b = Entity(model='models/barrier/scene.gltf',position=(x+n_x*BARRIER_OFFSET*side,0,z+n_z*BARRIER_OFFSET*side), rotation_y=yaw,scale=1.5, collider='box', shader=basic_lighting_shader)
-            b.wall_n = (-n_x * side, -n_z * side)
-            barriers.append(b)
-def segment_heading(i):
-    i %= n
-    ax,az=dots[i]
-    bx,bz=dots[(i+1)%n]
-    dx,dz=bx-ax, bz - az
-    length=sqrt(dx*dx+dz*dz)
-    if length == 0:
-        return None
-    return dx / length, dz / length
-def heading_diff(a,b):
-    dot = clamp(a[0]*b[0]+a[1]*b[1],-1,1)
-    return abs(degrees(atan2(a[0]*b[1]-a[1]*b[0], dot)))
-straight_runs = []
-covered_segments = set()
-def straight_deviation(start, end):
-    ax, az = dots[start]
-    bx, bz = dots[end]
-    dx, dz = bx - ax, bz - az
-    length = sqrt(dx * dx + dz * dz)
-    if length == 0:
-        return 0
-    max_deviation = 0
-    for k in range(start, end + 1):
-        px, pz = dots[k]
-        rx, rz = px - ax, pz - az
-        deviation = abs(dx * rz - dz * rx) / length
-        max_deviation = max(max_deviation, deviation)
-    return max_deviation
-i = 0
-while i < n - 1:
-    initial_heading = segment_heading(i)
-    if initial_heading is None:
-        i += 1
-        continue
-    end = i
-    while end + 1 < n:
-        next_heading = segment_heading(end + 1)
-        if next_heading is None:
-            break
-        if heading_diff(initial_heading, next_heading) > BARRIER_TOTAL_ANGLE:
-            break
-        if heading_diff(segment_heading(end), next_heading) > BARRIER_STRAIGHT_ANGLE:
-            break
-        end_point = end + 2 if end + 2 < n else end + 1
-        if straight_deviation(i, end_point) > BARRIER_STRAIGHT_DEVIATION:
-            break
-        end += 1
-    segment_count = end - i + 1
-    if segment_count >= BARRIER_STRAIGHT_MIN_SEGMENTS:
-        straight_runs.append((i, end))
-        for segment_index in range(i, end + 1):
-            covered_segments.add(segment_index)
-        i = end + 1
-    else:
-        i += 1
-for i in range(n):
-    if i not in covered_segments:
-        ax, az = dots[i]
-        bx, bz = dots[(i + 1) % n]
-        add_segment_barriers(ax, az, bx, bz)
-for start, end in straight_runs:
-    ax, az = dots[start]
-    bx, bz = dots[end + 1]
-    add_stretched_barriers(ax, az, bx, bz)
-# Камера
+        points = resample(offset_line(side), BARRIER_NATIVE_LENGTH * BARRIER_SCALE)
+        for first in range(0, len(points), CHUNK_SIZE):
+            chunk = Entity(shader=basic_lighting_shader)
+            for j in range(first, min(first + CHUNK_SIZE, len(points))):
+                ax, az = points[j]
+                bx, bz = points[(j+1) % len(points)]
+                length = hypot(bx - ax, bz - az)
+                if length < 0.1:
+                    continue
+                stamp.position = ((ax + bx)/2, 0, (az + bz)/2)
+                stamp.rotation_y = degrees(atan2(bx - ax, bz - az)) + 90
+                stamp.scale = (length / BARRIER_NATIVE_LENGTH, BARRIER_SCALE, BARRIER_SCALE)
+                copy = stamp.model.copyTo(chunk)
+                copy.setTransform(stamp.model.getTransform(chunk))
+            chunk.clearModelNodes()#прибирає службові вузли, що заважають склеюванню
+            chunk.flattenStrong()#склеює геометрію блоку
+    destroy(stamp)
+build_barriers()
+#Камера
+CAM_POS = Vec3(0, 2.7, -7.5)
+CAM_ROT = Vec3(14, 0, 0)
+camera.position = CAM_POS
+camera.rotation = CAM_ROT
+trauma = 0
+camera_shake_time = 0
+road_roughness = 0
+SHAKE_DECAY = 1.5#за скільки спадає удар
+SHAKE_POS = 0#макс зсув камери, м
+SHAKE_ROT = 0#макс нахил, градуси
+IMPACT_SPEED_MAX = 20
 camera.parent = car
-camera.position = (0, 2.7, -7.5)
-camera.rotation = (14, 0, 0)
 #camera.position = (7, 1.5, 0)
 #camera.rotation = (0, -90, 0)
 #camera.fov=70
@@ -253,6 +215,18 @@ camera.rotation = (14, 0, 0)
 #camera.position = (0, 350, 0)
 #camera.rotation = (90, 0, 0)
 speed = 0
+CARS = {
+    'porsche': {'wheelbase': 2.5,  'front': 0.40, 'brake_front': 0.62,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.40},
+    'ferrari': {'wheelbase': 2.65, 'front': 0.43, 'brake_front': 0.64,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.42},
+    'bmw':     {'wheelbase': 2.9,  'front': 0.47, 'brake_front': 0.66,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.44},
+}
+CAR = CARS['porsche']# вибір машини в майбутньому
+SETUP = {'brake_front': None, 'wing':7}# крило від 1 до 9
+BRAKE_FRONT = SETUP['brake_front'] or CAR['brake_front']
+wing = SETUP['wing']-5
+DOWNFORCE = CAR['downforce'] * (1 + 0.05*wing)
+DRAG = CAR['drag'] * (1 + 0.03*wing)
+AERO_FRONT = CAR['aero_front'] - 0.01*wing
 MAX_STEER = 30
 GRIP_DRY_TARMAC=1.3
 GRIP_DRY_GRASS=0.4
@@ -260,22 +234,19 @@ ROLL_TARMAC=0.5
 ROLL_GRASS = 1.5
 GRASS_DRAG = 0.13
 VMAX = 70
-DOWNFORCE=0.0003
-DRAG =0.0004
 TC_LIMIT= 0.85
 ABS_LIMIT = 0.90
 MASS=1250
 IN_MOMENT=2000
-A,B=1.4,1.3
-L=A+B
+L= CAR['wheelbase']
+A=L*(1-CAR['front'])
+B=L*CAR['front']
 ALPHA0=0.08
 REAR_GRIP=1.35
 V_FADE=3
 LSF=6
 DRIVE_REAR =1
 H = 0.5 #висота центру мас
-AERO_FRONT = 0.4
-BRAKE_FRONT = 0.78
 TAU = 0.15#інерція підвіски(с)
 C=1.4
 R_WHEEL=0.32
@@ -291,6 +262,7 @@ OVERREV_K=20
 REST = 0.2#скільки швидкості відбивається від стіни
 WALL_F = 0.3#скільки швидкості стіна гасить тертям
 PUSH = 0.15
+WALL_LIMIT=BARRIER_OFFSET-0.3
 gear = 0
 ax_f = 0
 r=0
@@ -336,6 +308,8 @@ def input(key):
     new = clamp(gear + delta, -1, len(GEARS) - 1)
     if new == gear:
         return
+    if delta<0 and new >= 0 and wheel_rpm(speed, new) > REDLINE:
+        return
     if -1 in (gear, new) and abs(speed) >= 5:
         return
     gear = new
@@ -356,6 +330,13 @@ def wheel_rpm(spd, g):
 speedometer = Text(text="0 km/h", position=window.bottom_right + Vec2(-1.25, 0.08),scale=2, color=color.white)
 progress_t=Text(text="0", position=window.bottom_left+ Vec2(0.03,0.08), scale=2, color=color.white)
 _, seg0, t0 = locate(car.x, car.z)
+PHYS_DT=1/240
+accum=0
+seg,t=seg0,t0
+road_dist = 0
+steer_angle = 0
+alpha_r = 0
+rpm = IDLE
 last_segment = seg0
 last_progress = seg0 + t0
 total = last_progress
@@ -367,17 +348,56 @@ best_time = None
 lap_text = Text(text="", position=window.top_left + Vec2(0.02, -0.02), scale=2)
 lap_valid=True
 v_side=0
-SDK_LIFETIME = 20
-SDK_INTERVAL = 0.0025
+SDK_LIFETIME =35
+SDK_INTERVAL = 0.00025
 skidmark_timer = 0
 skidmarks = []
 CORNERS = [(-0.95, -2.3), (0.95, -2.3), (-0.95, 2.3), (0.95, 2.3)]
 def fmt(sec):
     m, s = divmod(sec, 60)
     return f"{int(m)}:{s:06.3f}"
-def update():
-    global speed, last_progress, total, laps, lap_start, race_time, max_index, best_time,last_segment,lap_valid,v_side,r,ax_f,skidmark_timer
-    steer, throttle, brake = analyze_input()
+def wall_collision():
+    global speed,v_side,r,trauma
+    fwd,right=car.forward,car.right
+    w=None
+    for lx, lz in CORNERS:
+        rx = right.x*lx + fwd.x*lz #кут відносно центру машини
+        rz = right.z*lx + fwd.z*lz
+        px, pz = car.x + rx, car.z + rz
+        _, i, k_t = locate(px, pz, seg)
+        ax, az = dots[i]
+        bx, bz = dots[(i+1) % n]
+        dx, dz = bx - ax, bz - az
+        length = sqrt(dx*dx + dz*dz)
+        nx, nz = dz/length, -dx/length
+        off = (px - (ax + dx*k_t))*nx + (pz - (az + dz*k_t))*nz
+        depth = abs(off) - WALL_LIMIT
+        if depth > 0 and (w is None or depth > w[0]):
+            side = 1 if off > 0 else -1
+            w= (depth, -nx*side, -nz*side, rx, rz)#нормаль від стіни до траси
+    if w is None:
+        return
+    depth,nx,nz,rx,rz=w
+    car.x+=nx*depth
+    car.z+=nz*depth
+    vx=fwd.x*speed+right.x*v_side
+    vz=fwd.z*speed+right.z*v_side
+    k=nx*rz-nz*rx
+    vc=vx*nx+vz*nz+r*k
+    if vc>0:
+        return
+    J = -(1 + REST)*vc / (1/MASS + k**2/IN_MOMENT)
+    vx += J/MASS*nx
+    vz += J/MASS*nz
+    r += J*k/IN_MOMENT
+    vn = vx*nx + vz*nz#тертя об стіну
+    vx = vn*nx + (vx - vn*nx)*(1 - WALL_F)
+    vz = vn*nz + (vz - vn*nz)*(1 - WALL_F)
+    speed = vx*fwd.x + vz*fwd.z
+    v_side = vx*right.x + vz*right.z
+    trauma = min(1, trauma - vc/IMPACT_SPEED_MAX)    
+def physics_step(dt,steer,throttle,brake):
+    global speed, v_side, r, ax_f, last_segment,road_dist, seg, t, steer_angle, alpha_r, rpm
     road_dist, seg, t = locate(car.x, car.z, last_segment)
     last_segment = seg
     surface_grip, rolling = surface(road_dist)
@@ -391,48 +411,34 @@ def update():
     F_max_f = surface_grip * N_f
     F_max_r = surface_grip * N_r * REAR_GRIP
     speed_start = speed
-    a_long = 0
-    F_x_f = F_x_r = 0
-    ratio =gear_ratio(gear)
-    direction=-1 if gear == -1 else 1
+    speed_start = speed
+    ratio = gear_ratio(gear)
+    direction = -1 if gear == -1 else 1
     rpm = max(wheel_rpm(speed, gear), IDLE)
+    a_drive = a_brake = a_eb = 0
+    a_drive = a_brake = a_eb = 0
     if throttle > 0:
-        a_engine=throttle*engine_torque(rpm)*ratio*F_DRIVE*EFF/R_WHEEL/MASS
-        traction_limits = [a_engine]
+        a_drive = throttle*engine_torque(rpm)*ratio*F_DRIVE*EFF/R_WHEEL/MASS
         if DRIVE_REAR > 0:
-            traction_limits.append(TC_LIMIT * F_max_r / (MASS * DRIVE_REAR))
-        if 1 - DRIVE_REAR > 0:
-            traction_limits.append(TC_LIMIT * F_max_f / (MASS * (1 - DRIVE_REAR)))
-        a_long = min(traction_limits)
-        F_x_r = MASS * a_long * DRIVE_REAR
-        F_x_f = MASS * a_long * (1 - DRIVE_REAR)
-        acceleration=a_long-rolling-DRAG*speed**2
-        rd= speed * direction
-        if rd <= 0:
-            acceleration = max(0, acceleration)
-        speed += direction * acceleration * time.dt        
-    elif brake > 0:
-        a_long=brake * min(ABS_LIMIT * F_max_f / (BRAKE_FRONT * MASS),ABS_LIMIT * F_max_r / ((1 - BRAKE_FRONT) * MASS))
-        F_x_f=BRAKE_FRONT*MASS*a_long
-        F_x_r=(1-BRAKE_FRONT)*MASS*a_long
-        sgn= 1 if speed > 0 else -1
-        nspeed = speed - sgn* a_long * time.dt
-        if nspeed * speed < 0:
-            nspeed = 0
-        speed=nspeed
+            a_drive = min(a_drive, TC_LIMIT*F_max_r/(MASS*DRIVE_REAR))
+        if DRIVE_REAR < 1:
+            a_drive = min(a_drive, TC_LIMIT*F_max_f/(MASS*(1 - DRIVE_REAR)))
     else:
         x = rpm / REDLINE
         factor = x + OVERREV_K * max(0, x - 1)**2
         a_eb = ENG_BRAKE*factor*ratio*F_DRIVE*EFF/R_WHEEL/MASS
         if DRIVE_REAR > 0:
-            a_eb = min(a_eb, 0.95 * F_max_r / (MASS * DRIVE_REAR))
-        k = rolling + speed**2 * DRAG + a_eb
-        F_x_r = MASS * a_eb * DRIVE_REAR
-        F_x_f = MASS * a_eb * (1 - DRIVE_REAR)
-        if abs(speed) < k * time.dt:
-            speed = 0
-        else:
-            speed -= k * time.dt * (1 if speed > 0 else -1)
+            a_eb = min(a_eb, 0.95*F_max_r/(MASS*DRIVE_REAR))
+    if brake > 0:
+        a_brake = brake*min(ABS_LIMIT*F_max_f/(BRAKE_FRONT*MASS),ABS_LIMIT*F_max_r/((1 - BRAKE_FRONT)*MASS))
+    F_x_f = MASS*((a_drive - a_eb)*(1 - DRIVE_REAR) - a_brake*BRAKE_FRONT)
+    F_x_r = MASS*((a_drive - a_eb)*DRIVE_REAR - a_brake*(1 - BRAKE_FRONT))
+    speed += direction*a_drive*dt
+    resist = rolling + DRAG*speed**2 + a_brake + a_eb
+    if abs(speed) <= resist*dt:
+        speed = 0
+    else:
+        speed -= resist*dt*(1 if speed > 0 else -1)
     speed = clamp(speed, -8, VMAX)
     steer_angle = steer * radians(MAX_STEER) / (1 + (speed / 15) ** 2)
     nz=max(abs(speed),1)
@@ -446,53 +452,28 @@ def update():
     fade = min(1, abs(speed) / V_FADE)
     F_yf *= fade
     F_yr *= fade
-    r+=(A*F_yf* cos(steer_angle) -B*F_yr)/IN_MOMENT*time.dt
-    v_side+=((F_yf * cos(steer_angle) + F_yr) / MASS - speed * r) * time.dt
-    speed+=(-F_yf * sin(steer_angle) / MASS + v_side * r) * time.dt
-    ax=(speed - speed_start) / time.dt
-    ax_f+=(ax - ax_f) * min(1, time.dt / TAU)
-    damp=min(1, (1 - fade) * LSF * time.dt)
+    r+=(A*F_yf* cos(steer_angle) -B*F_yr)/IN_MOMENT*dt
+    v_side+=((F_yf * cos(steer_angle) + F_yr) / MASS - speed * r) *dt
+    speed+=(-F_yf * sin(steer_angle) / MASS + v_side * r) *dt
+    ax = (speed - speed_start)/dt - v_side*r
+    ax_f+=(ax - ax_f) * min(1,dt / TAU)
+    damp=min(1, (1 - fade) * LSF*dt)
     r-=r*damp
     v_side-=v_side * damp
     if road_dist > road_width / 2:
-        drag_side = (ROLL_GRASS + GRASS_DRAG * abs(v_side)) * time.dt
+        drag_side = (ROLL_GRASS + GRASS_DRAG * abs(v_side)) *dt
         v_side -= min(abs(v_side), drag_side) * (1 if v_side > 0 else -1)
-    car.rotation_y += degrees(r) * time.dt
-    car.position += car.forward * speed * time.dt + car.right * v_side * time.dt
-    for barrier in barriers:
-        dx = car.x - barrier.x
-        dz = car.z - barrier.z
-        if dx * dx + dz * dz > 36:
-            continue
-        if car.intersects(barrier).hit:
-            nx,nz = barrier.wall_n
-            vx=car.forward.x*speed + car.right.x * v_side
-            vz=car.forward.z*speed + car.right.z * v_side
-            vn = vx * nx + vz * nz#складова вздовж нормалі
-            best_depth = 1e9
-            for lx, lz in CORNERS:
-                rx = car.right.x*lx + car.forward.x * lz
-                rz = car.right.z*lx + car.forward.z * lz
-                depth=rx*nx + rz*nz
-                if depth < best_depth:
-                    best_depth = depth
-                    best_rx, best_rz = rx, rz
-            k = nx * best_rz - nz * best_rx
-            vc=vn+r*k
-            if vc<0:
-                J=-(1+REST)*vc/(1/MASS+k**2/IN_MOMENT)
-                vx += J / MASS * nx
-                vz += J / MASS * nz
-                r+=J*k/IN_MOMENT
-                vn2 = vx * nx + vz * nz#тертя об стіну
-                vt_x = vx - vn2 * nx
-                vt_z = vz - vn2 * nz
-                vx = vn2 * nx + vt_x * (1 - WALL_F)
-                vz = vn2 * nz + vt_z * (1 - WALL_F)
-                speed  = vx * car.forward.x + vz * car.forward.z
-                v_side = vx * car.right.x   + vz * car.right.z
-            car.position += Vec3(nx, 0, nz)*PUSH
-            break
+    car.rotation_y += degrees(r) *dt
+    car.position += car.forward * speed *dt + car.right * v_side *dt
+    if road_dist > WALL_LIMIT - 3:
+        wall_collision()
+def update():
+    global last_progress, total, laps, lap_start, race_time, max_index, best_time,lap_valid,skidmark_timer,trauma,camera_shake_time,road_roughness,accum
+    steer, throttle, brake = analyze_input()
+    accum += min(time.dt, 0.05)
+    while accum>= PHYS_DT:
+        physics_step(PHYS_DT, steer, throttle, brake)
+        accum-= PHYS_DT
     for (_, axle), (steer_pivot, spin) in wheels.items():
         if axle > 0:
             steer_pivot.rotation_y = degrees(steer_angle)
@@ -525,6 +506,21 @@ def update():
             mark.color = color.rgba(0, 0, 0, alpha)
 
     g = 'R' if gear == -1 else gear + 1
+    trauma = max(0, trauma - SHAKE_DECAY * time.dt)
+    camera_shake_time += time.dt
+    target_roughness = min(1, abs(speed) / 40) * 0.5 if road_dist > road_width / 2 else 0
+    road_roughness += (target_roughness - road_roughness) * min(1, time.dt * 8)
+    power = max(trauma, road_roughness) ** 2
+    camera.position = CAM_POS + Vec3(
+        sin(camera_shake_time * 17),
+        sin(camera_shake_time * 23 + 1.7),
+        0,
+    ) * SHAKE_POS * power
+    camera.rotation = CAM_ROT + Vec3(
+        sin(camera_shake_time * 13 + 0.4),
+        sin(camera_shake_time * 19 + 2.1),
+        sin(camera_shake_time * 16 + 3.2),
+    ) * SHAKE_ROT * power
     camera.fov = 70 + abs(speed) * 0.25
     speedometer.text = f'{abs(speed)*3.6:.0f} km/h rpm {rpm:.0f} gear {g}'
     progress=t+seg
