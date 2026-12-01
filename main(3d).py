@@ -203,8 +203,8 @@ trauma = 0
 camera_shake_time = 0
 road_roughness = 0
 SHAKE_DECAY = 1.5#за скільки спадає удар
-SHAKE_POS = 0#макс зсув камери, м
-SHAKE_ROT = 0#макс нахил, градуси
+SHAKE_POS = 0.08#макс зсув камери, м
+SHAKE_ROT = 1.2#макс нахил, градуси
 IMPACT_SPEED_MAX = 20
 camera.parent = car
 #camera.position = (7, 1.5, 0)
@@ -355,7 +355,7 @@ IDLE = CAR['idle']
 REDLINE=CAR['redline']
 TORQUE =CAR['torque']
 EFF = 0.9 #ККД трансмісії
-ENG_BRAKE=90
+ENG_BRAKE=25
 OVERREV_K=20
 REST = 0.2#скільки швидкості відбивається від стіни
 WALL_F = 0.3#скільки швидкості стіна гасить тертям
@@ -375,8 +375,7 @@ def locate(x, z, c=None):
         first_offset = -(count // 2)
         partsnow = (
             (c + offset) % n
-            for offset in range(first_offset, first_offset + count)
-        )
+            for offset in range(first_offset, first_offset + count))
     for i in partsnow:
         ax,az=dots[i]
         bx,bz=dots[(i+1)%n]
@@ -538,7 +537,7 @@ def physics_step(dt,steer,throttle,brake):
     else:
         speed -= resist*dt*(1 if speed > 0 else -1)
     speed = clamp(speed, -8, VMAX)
-    steer_angle = steer * radians(MAX_STEER) / (1 + (speed / 15) ** 2)
+    steer_angle = steer * radians(MAX_STEER) / (1 + (speed /24) ** 2)
     nz=max(abs(speed),1)
     s=1 if speed>=0 else -1
     alpha_f = atan2(v_side + A*r, nz) - s * steer_angle
