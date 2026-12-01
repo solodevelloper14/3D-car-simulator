@@ -15,7 +15,7 @@ window.cog_button.enabled = False
 dots=[tuple(p) for p in json.load(open("track.json"))]
 road_width = 14
 # Земля
-Entity(model='plane', scale=4000, texture='grass',texture_scale=(4000,4000), color=rgb(0, 130, 0), y=-0.1)
+Entity(model='plane', scale=4000, texture='grass',texture_scale=(4000,4000), color=color.hex("#04da04"), y=-0.1)
 asphalt_texture = load_texture('textures/asphalt.jpg', filtering='mipmap')
 finish_texture=load_texture('textures/finish.png')
 (fx, fz), (fx1, fz1) = dots[0], dots[1]
@@ -216,10 +216,108 @@ camera.parent = car
 #camera.rotation = (90, 0, 0)
 speed = 0
 CARS = {
-    'porsche': {'wheelbase': 2.5,  'front': 0.40, 'brake_front': 0.62,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.40},
-    'ferrari': {'wheelbase': 2.65, 'front': 0.43, 'brake_front': 0.64,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.42},
-    'bmw':     {'wheelbase': 2.9,  'front': 0.47, 'brake_front': 0.66,'downforce': 0.00012, 'drag': 0.0004, 'aero_front': 0.44},
+    'porsche': {
+        'wheelbase': 2.508, 'front': 0.42, 'brake_front': 0.60,
+        'mass': 1265, 'height': 0.50, 'wheel_radius': 0.330,
+        'downforce': 0.000145, 'drag': 0.00038, 'aero_front': 0.42,
+        'vmax': 82.0, 'idle': 1800, 'redline': 9250,
+        'torque': [(1800, 410), (3500, 490), (6000, 535), (7500, 515), (9250, 440)],
+        'gears': [3.15, 2.25, 1.75, 1.40, 1.15, 0.96],
+        'final_drive': 3.85, 'max_steer': 28, 'grip': 1.40,
+        'moment': 2100, 'rear_grip': 1.36,
+    },
+    'ferrari': {
+        'wheelbase': 2.660, 'front': 0.47, 'brake_front': 0.62,
+        'mass': 1250, 'height': 0.52, 'wheel_radius': 0.330,
+        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
+        'vmax': 83.0, 'idle': 1800, 'redline': 8000,
+        'torque': [(1800, 460), (3500, 680), (5500, 700), (7000, 620), (8000, 520)],
+        'gears': [3.20, 2.27, 1.71, 1.34, 1.09, 0.91],
+        'final_drive': 3.55, 'max_steer': 30, 'grip': 1.38,
+        'moment': 2200, 'rear_grip': 1.34,
+    },
+    'bmw': {
+        'wheelbase': 2.917, 'front': 0.49, 'brake_front': 0.64,
+        'mass': 1280, 'height': 0.54, 'wheel_radius': 0.330,
+        'downforce': 0.000155, 'drag': 0.00040, 'aero_front': 0.46,
+        'vmax': 80.0, 'idle': 1200, 'redline': 7300,
+        'torque': [(1200, 320), (3000, 630), (5000, 650), (6200, 610), (7300, 510)],
+        'gears': [2.70, 2.10, 1.70, 1.40, 1.18, 0.98],
+        'final_drive': 3.15, 'max_steer': 30, 'grip': 1.36,
+        'moment': 2300, 'rear_grip': 1.32,
+    },
+    'aston_martin': {
+        'wheelbase': 2.705, 'front': 0.47, 'brake_front': 0.62,
+        'mass': 1270, 'height': 0.51, 'wheel_radius': 0.330,
+        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
+        'vmax': 82.0, 'idle': 1800, 'redline': 7200,
+        'torque': [(1800, 470), (3000, 690), (5000, 700), (6200, 650), (7200, 560)],
+        'gears': [2.60, 1.91, 1.46, 1.19, 1.00, 0.86],
+        'final_drive': 3.45, 'max_steer': 30, 'grip': 1.38,
+        'moment': 2200, 'rear_grip': 1.34,
+    },
+    'audi': {
+        'wheelbase': 2.690, 'front': 0.47, 'brake_front': 0.62,
+        'mass': 1260, 'height': 0.51, 'wheel_radius': 0.330,
+        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.43,
+        'vmax': 82.0, 'idle': 1800, 'redline': 8500,
+        'torque': [(1800, 410), (3500, 520), (5500, 550), (6800, 560), (8500, 450)],
+        'gears': [3.00, 2.18, 1.71, 1.35, 1.11, 0.94],
+        'final_drive': 3.70, 'max_steer': 30, 'grip': 1.38,
+        'moment': 2200, 'rear_grip': 1.35,
+    },
+    'lamborghini': {
+        'wheelbase': 2.620, 'front': 0.46, 'brake_front': 0.62,
+        'mass': 1260, 'height': 0.51, 'wheel_radius': 0.330,
+        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.43,
+        'vmax': 82.0, 'idle': 1800, 'redline': 8500,
+        'torque': [(1800, 410), (3500, 520), (5500, 550), (6800, 560), (8500, 450)],
+        'gears': [3.00, 2.12, 1.60, 1.28, 1.06, 0.89],
+        'final_drive': 3.90, 'max_steer': 30, 'grip': 1.38,
+        'moment': 2200, 'rear_grip': 1.34,
+    },
+    'mclaren': {
+        'wheelbase': 2.700, 'front': 0.48, 'brake_front': 0.62,
+        'mass': 1280, 'height': 0.52, 'wheel_radius': 0.330,
+        'downforce': 0.000152, 'drag': 0.00039, 'aero_front': 0.44,
+        'vmax': 83.0, 'idle': 1600, 'redline': 7800,
+        'torque': [(1600, 480), (3500, 690), (5500, 700), (6600, 640), (7800, 540)],
+        'gears': [2.80, 2.10, 1.66, 1.34, 1.12, 0.94],
+        'final_drive': 3.35, 'max_steer': 30, 'grip': 1.37,
+        'moment': 2250, 'rear_grip': 1.33,
+    },
+    'mercedes': {
+        'wheelbase': 2.630, 'front': 0.47, 'brake_front': 0.62,
+        'mass': 1285, 'height': 0.53, 'wheel_radius': 0.330,
+        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
+        'vmax': 82.0, 'idle': 1500, 'redline': 7200,
+        'torque': [(1500, 450), (3000, 630), (5000, 650), (6200, 620), (7200, 530)],
+        'gears': [2.80, 2.09, 1.64, 1.33, 1.11, 0.94],
+        'final_drive': 3.15, 'max_steer': 30, 'grip': 1.37,
+        'moment': 2250, 'rear_grip': 1.33,
+    },
+    'ford': {
+        'wheelbase': 2.717, 'front': 0.48, 'brake_front': 0.63,
+        'mass': 1330, 'height': 0.53, 'wheel_radius': 0.330,
+        'downforce': 0.000152, 'drag': 0.00040, 'aero_front': 0.45,
+        'vmax': 80.0, 'idle': 1200, 'redline': 8000,
+        'torque': [(1200, 380), (3200, 580), (5200, 630), (6500, 610), (8000, 510)],
+        'gears': [2.85, 2.12, 1.68, 1.36, 1.12, 0.94],
+        'final_drive': 3.55, 'max_steer': 30, 'grip': 1.36,
+        'moment': 2300, 'rear_grip': 1.32,
+    },
+    'corvette': {
+        'wheelbase': 2.710, 'front': 0.48, 'brake_front': 0.63,
+        'mass': 1330, 'height': 0.54, 'wheel_radius': 0.330,
+        'downforce': 0.000152, 'drag': 0.00040, 'aero_front': 0.45,
+        'vmax': 80.0, 'idle': 1800, 'redline': 8200,
+        'torque': [(1800, 410), (3500, 570), (5500, 620), (6800, 610), (8200, 510)],
+        'gears': [2.80, 2.10, 1.67, 1.36, 1.13, 0.95],
+        'final_drive': 3.60, 'max_steer': 30, 'grip': 1.36,
+        'moment': 2300, 'rear_grip': 1.32,
+    },
 }
+
 CAR = CARS['porsche']# вибір машини в майбутньому
 SETUP = {'brake_front': None, 'wing':7}# крило від 1 до 9
 BRAKE_FRONT = SETUP['brake_front'] or CAR['brake_front']
@@ -227,35 +325,35 @@ wing = SETUP['wing']-5
 DOWNFORCE = CAR['downforce'] * (1 + 0.05*wing)
 DRAG = CAR['drag'] * (1 + 0.03*wing)
 AERO_FRONT = CAR['aero_front'] - 0.01*wing
-MAX_STEER = 30
-GRIP_DRY_TARMAC=1.3
+MAX_STEER = CAR['max_steer']
+GRIP_DRY_TARMAC=CAR['grip']
 GRIP_DRY_GRASS=0.4
 ROLL_TARMAC=0.5
 ROLL_GRASS = 1.5
 GRASS_DRAG = 0.13
-VMAX = 70
-TC_LIMIT= 0.85
+VMAX = CAR['vmax']
+TC_LIMIT= 0.7
 ABS_LIMIT = 0.90
-MASS=1250
-IN_MOMENT=2000
+MASS=CAR['mass']
+IN_MOMENT=CAR['moment']
 L= CAR['wheelbase']
 A=L*(1-CAR['front'])
 B=L*CAR['front']
-ALPHA0=0.08
-REAR_GRIP=1.35
+ALPHA0=0.085
+REAR_GRIP=CAR['rear_grip']
 V_FADE=3
 LSF=6
 DRIVE_REAR =1
-H = 0.5 #висота центру мас
+H = CAR['height'] #висота центру мас
 TAU = 0.15#інерція підвіски(с)
 C=1.4
-R_WHEEL=0.32
-F_DRIVE = 3.7
-GEARS=[3.6, 2.2, 1.5, 1.1, 0.9, 0.75]
+R_WHEEL=CAR['wheel_radius']
+F_DRIVE = CAR['final_drive']
+GEARS=CAR['gears']
 REVERSE=3.2#передавальне число задньої
-IDLE = 900
-REDLINE=7000
-TORQUE =[(900, 250),(2500, 340), (4500, 400), (6000, 390), (7000, 330)]
+IDLE = CAR['idle']
+REDLINE=CAR['redline']
+TORQUE =CAR['torque']
 EFF = 0.9 #ККД трансмісії
 ENG_BRAKE=90
 OVERREV_K=20
@@ -404,8 +502,8 @@ def physics_step(dt,steer,throttle,brake):
     if road_dist > road_width / 2:
         rolling += GRASS_DRAG * abs(speed)
     down = DOWNFORCE * speed**2
-    N_f=MASS*9.81*(B/L + AERO_FRONT*down) - MASS*ax_f*H/L
-    N_r=MASS*9.81*(A/L + (1 - AERO_FRONT)*down) + MASS*ax_f*H/L
+    N_f = MASS*9.81*(B/L + AERO_FRONT*down) - MASS*ax_f*H/L
+    N_r = MASS*9.81*(A/L + (1 - AERO_FRONT)*down) + MASS*ax_f*H/L
     N_f = max(N_f, 0.05*MASS*9.81)
     N_r = max(N_r, 0.05*MASS*9.81)
     F_max_f = surface_grip * N_f
