@@ -3,6 +3,7 @@ from ursina.shaders import basic_lighting_shader
 from math import sqrt, radians, degrees, atan, atan2,sin,cos,pi,hypot
 import json
 from panda3d.core import MaterialAttrib, TransparencyAttrib
+from cars import CARS
 
 app = Ursina(icon="icon.ico",vsync=True)
 window.title = 'Car Simulator'
@@ -15,20 +16,21 @@ window.cog_button.enabled = False
 dots=[tuple(p) for p in json.load(open("track.json"))]
 road_width = 14
 # Земля
-Entity(model='plane', scale=4000, texture='grass',texture_scale=(4000,4000), color=color.hex("#04da04"), y=-0.1)
+grass_texture = load_texture('textures/grass.jpg', filtering='mipmap')
+Entity(model='plane', scale=4000, texture=grass_texture,texture_scale=(400,400), y=-0.1)
 asphalt_texture = load_texture('textures/asphalt.jpg', filtering='mipmap')
 finish_texture=load_texture('textures/finish.png')
 (fx, fz), (fx1, fz1) = dots[0], dots[1]
 finish=Entity(model='quad',texture=finish_texture,position=(fx, 0.02, fz),rotation=(90, degrees(atan2(fx1 - fx, fz1 - fz)), 0),scale=(road_width, 4),)   #повернута вздовж дороги
 # Машина
+CAR = CARS['bmw']# вибір машини в майбутньому
 car = Entity()
-body = Entity(parent=car, model='models/porsche_911_gt3/scene.gltf', rotation_y=180)
-body.shader=basic_lighting_shader
+body = Entity(parent=car, model=CAR['model'], rotation_y=CAR['model_y'], shader=basic_lighting_shader)
 #Освітлення
 sun = DirectionalLight()
 sun.look_at(Vec3(1, -1, -1))
 AmbientLight(color=color.rgba(120, 120, 120, 0.5))
-KEEP = {'INT_Metal_Rollbar.001'}
+KEEP =CAR['keep_parts']
 interior = []
 for gnp in body.model.find_all_matches('**/+GeomNode'):
     gn = gnp.node()
@@ -39,7 +41,7 @@ for gnp in body.model.find_all_matches('**/+GeomNode'):
         continue
     m = attrib.get_material()
     name = m.get_name()
-    if name.startswith('INT_') and name not in KEEP:
+    if name.startswith(CAR['hide']) and name not in KEEP:
         interior.append(gnp)
     col = m.get_base_color()
     gamma = 1 / 2.2
@@ -47,21 +49,31 @@ for gnp in body.model.find_all_matches('**/+GeomNode'):
     if col[3] < 1:
         gnp.set_transparency(TransparencyAttrib.M_alpha)
 #Колеса
-corners = {}
+tyre_keys = [k.lower() for k in CAR['tyre_parts']]
+spin_keys = tyre_keys + [k.lower() for k in CAR['wheel_parts']]
+caliper_keys = [k.lower() for k in CAR['caliper_parts']]
+found = []
 for p in body.model.find_all_matches('**'):
-    if not any(k in p.name for k in ('Tyre', 'rim', 'Hub', 'DISC', 'Caliper')):
+    name = p.name.lower()
+    if not any(k in name for k in spin_keys + caliper_keys):
         continue
     b = p.get_tight_bounds(car)
     if b is None:
         continue
-    c = (b[0] + b[1]) / 2
-    key = (1 if c.x > 0 else -1, 1 if c.z > 0 else -1)
+    found.append((p, name, (b[0] + b[1]) / 2))
+mid = Vec3(0, 0, 0)# середина всіх колісних деталей
+for _, _, c in found:
+    mid += c
+mid /= len(found)
+corners = {}
+for p, name, c in found:
+    key = (1 if c.x > mid.x else -1, 1 if c.z > mid.z else -1)
     d = corners.setdefault(key, {'centers': [], 'spin': [], 'caliper': []})
-    if 'Caliper' in p.name:
+    if any(k in name for k in caliper_keys):
         d['caliper'].append(p)
     else:
         d['spin'].append(p)
-        if 'Tyre' in p.name:
+        if any(k in name for k in tyre_keys):
             d['centers'].append(c)
 wheels = {}
 for key, d in corners.items():
@@ -87,8 +99,14 @@ def apply_deadzone(v, dz):
         return 0
     sign = 1 if v > 0 else -1
     return sign * (abs(v) - dz) / (1 - dz)
+print(len(wheels), 'коліс')
+frontz = [s.position.z for (_, ax), (s, _) in wheels.items() if ax > 0][0]
+rearz = [s.position.z for (_, ax), (s, _) in wheels.items() if ax < 0][0]
+print('колісна база моделі', frontz - rearz)
 STEER_RATE = 2.5
 RETURN_RATE = 5#повернення до центру
+GAMEPAD_STEER_RATE=3.0
+gamepad_steer_pos = 0
 kb_steer_pos = 0
 def smooth_steer(target, dt):
     global kb_steer_pos
@@ -97,13 +115,17 @@ def smooth_steer(target, dt):
     kb_steer_pos += clamp(target - kb_steer_pos, -max_change, max_change)
     return kb_steer_pos
 def analyze_input():
+    global gamepad_steer_pos
     # клавіатура
     kb_steer = smooth_steer(held_keys['d'] - held_keys['a'], time.dt)
     kb_throttle = held_keys['w']
     kb_brake = held_keys['s']
     #контроллер
     pad_steer = apply_deadzone(held_keys['gamepad left stick x'], STEER_DEADZONE)
-    pad_steer = (1 if pad_steer > 0 else -1) * abs(pad_steer) ** 1.5
+    pad_target = (1 if pad_steer > 0 else -1) * abs(pad_steer) ** 1.5
+    max_change = GAMEPAD_STEER_RATE * time.dt
+    gamepad_steer_pos += clamp(pad_target - gamepad_steer_pos, -max_change, max_change)
+    pad_steer = gamepad_steer_pos
     pad_throttle = apply_deadzone(held_keys['gamepad right trigger'], TRIGGER_DEADZONE)
     pad_brake = apply_deadzone(held_keys['gamepad left trigger'], TRIGGER_DEADZONE)
     steer = kb_steer if abs(kb_steer) > abs(pad_steer) else pad_steer
@@ -215,110 +237,6 @@ camera.parent = car
 #camera.position = (0, 350, 0)
 #camera.rotation = (90, 0, 0)
 speed = 0
-CARS = {
-    'porsche': {
-        'wheelbase': 2.508, 'front': 0.42, 'brake_front': 0.60,
-        'mass': 1265, 'height': 0.50, 'wheel_radius': 0.330,
-        'downforce': 0.000145, 'drag': 0.00038, 'aero_front': 0.42,
-        'vmax': 82.0, 'idle': 1800, 'redline': 9250,
-        'torque': [(1800, 410), (3500, 490), (6000, 535), (7500, 515), (9250, 440)],
-        'gears': [3.15, 2.25, 1.75, 1.40, 1.15, 0.96],
-        'final_drive': 3.85, 'max_steer': 28, 'grip': 1.40,
-        'moment': 2100, 'rear_grip': 1.36,
-    },
-    'ferrari': {
-        'wheelbase': 2.660, 'front': 0.47, 'brake_front': 0.62,
-        'mass': 1250, 'height': 0.52, 'wheel_radius': 0.330,
-        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
-        'vmax': 83.0, 'idle': 1800, 'redline': 8000,
-        'torque': [(1800, 460), (3500, 680), (5500, 700), (7000, 620), (8000, 520)],
-        'gears': [3.20, 2.27, 1.71, 1.34, 1.09, 0.91],
-        'final_drive': 3.55, 'max_steer': 30, 'grip': 1.38,
-        'moment': 2200, 'rear_grip': 1.34,
-    },
-    'bmw': {
-        'wheelbase': 2.917, 'front': 0.49, 'brake_front': 0.64,
-        'mass': 1280, 'height': 0.54, 'wheel_radius': 0.330,
-        'downforce': 0.000155, 'drag': 0.00040, 'aero_front': 0.46,
-        'vmax': 80.0, 'idle': 1200, 'redline': 7300,
-        'torque': [(1200, 320), (3000, 630), (5000, 650), (6200, 610), (7300, 510)],
-        'gears': [2.70, 2.10, 1.70, 1.40, 1.18, 0.98],
-        'final_drive': 3.15, 'max_steer': 30, 'grip': 1.36,
-        'moment': 2300, 'rear_grip': 1.32,
-    },
-    'aston_martin': {
-        'wheelbase': 2.705, 'front': 0.47, 'brake_front': 0.62,
-        'mass': 1270, 'height': 0.51, 'wheel_radius': 0.330,
-        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
-        'vmax': 82.0, 'idle': 1800, 'redline': 7200,
-        'torque': [(1800, 470), (3000, 690), (5000, 700), (6200, 650), (7200, 560)],
-        'gears': [2.60, 1.91, 1.46, 1.19, 1.00, 0.86],
-        'final_drive': 3.45, 'max_steer': 30, 'grip': 1.38,
-        'moment': 2200, 'rear_grip': 1.34,
-    },
-    'audi': {
-        'wheelbase': 2.690, 'front': 0.47, 'brake_front': 0.62,
-        'mass': 1260, 'height': 0.51, 'wheel_radius': 0.330,
-        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.43,
-        'vmax': 82.0, 'idle': 1800, 'redline': 8500,
-        'torque': [(1800, 410), (3500, 520), (5500, 550), (6800, 560), (8500, 450)],
-        'gears': [3.00, 2.18, 1.71, 1.35, 1.11, 0.94],
-        'final_drive': 3.70, 'max_steer': 30, 'grip': 1.38,
-        'moment': 2200, 'rear_grip': 1.35,
-    },
-    'lamborghini': {
-        'wheelbase': 2.620, 'front': 0.46, 'brake_front': 0.62,
-        'mass': 1260, 'height': 0.51, 'wheel_radius': 0.330,
-        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.43,
-        'vmax': 82.0, 'idle': 1800, 'redline': 8500,
-        'torque': [(1800, 410), (3500, 520), (5500, 550), (6800, 560), (8500, 450)],
-        'gears': [3.00, 2.12, 1.60, 1.28, 1.06, 0.89],
-        'final_drive': 3.90, 'max_steer': 30, 'grip': 1.38,
-        'moment': 2200, 'rear_grip': 1.34,
-    },
-    'mclaren': {
-        'wheelbase': 2.700, 'front': 0.48, 'brake_front': 0.62,
-        'mass': 1280, 'height': 0.52, 'wheel_radius': 0.330,
-        'downforce': 0.000152, 'drag': 0.00039, 'aero_front': 0.44,
-        'vmax': 83.0, 'idle': 1600, 'redline': 7800,
-        'torque': [(1600, 480), (3500, 690), (5500, 700), (6600, 640), (7800, 540)],
-        'gears': [2.80, 2.10, 1.66, 1.34, 1.12, 0.94],
-        'final_drive': 3.35, 'max_steer': 30, 'grip': 1.37,
-        'moment': 2250, 'rear_grip': 1.33,
-    },
-    'mercedes': {
-        'wheelbase': 2.630, 'front': 0.47, 'brake_front': 0.62,
-        'mass': 1285, 'height': 0.53, 'wheel_radius': 0.330,
-        'downforce': 0.000150, 'drag': 0.00039, 'aero_front': 0.44,
-        'vmax': 82.0, 'idle': 1500, 'redline': 7200,
-        'torque': [(1500, 450), (3000, 630), (5000, 650), (6200, 620), (7200, 530)],
-        'gears': [2.80, 2.09, 1.64, 1.33, 1.11, 0.94],
-        'final_drive': 3.15, 'max_steer': 30, 'grip': 1.37,
-        'moment': 2250, 'rear_grip': 1.33,
-    },
-    'ford': {
-        'wheelbase': 2.717, 'front': 0.48, 'brake_front': 0.63,
-        'mass': 1330, 'height': 0.53, 'wheel_radius': 0.330,
-        'downforce': 0.000152, 'drag': 0.00040, 'aero_front': 0.45,
-        'vmax': 80.0, 'idle': 1200, 'redline': 8000,
-        'torque': [(1200, 380), (3200, 580), (5200, 630), (6500, 610), (8000, 510)],
-        'gears': [2.85, 2.12, 1.68, 1.36, 1.12, 0.94],
-        'final_drive': 3.55, 'max_steer': 30, 'grip': 1.36,
-        'moment': 2300, 'rear_grip': 1.32,
-    },
-    'corvette': {
-        'wheelbase': 2.710, 'front': 0.48, 'brake_front': 0.63,
-        'mass': 1330, 'height': 0.54, 'wheel_radius': 0.330,
-        'downforce': 0.000152, 'drag': 0.00040, 'aero_front': 0.45,
-        'vmax': 80.0, 'idle': 1800, 'redline': 8200,
-        'torque': [(1800, 410), (3500, 570), (5500, 620), (6800, 610), (8200, 510)],
-        'gears': [2.80, 2.10, 1.67, 1.36, 1.13, 0.95],
-        'final_drive': 3.60, 'max_steer': 30, 'grip': 1.36,
-        'moment': 2300, 'rear_grip': 1.32,
-    },
-}
-
-CAR = CARS['porsche']# вибір машини в майбутньому
 SETUP = {'brake_front': None, 'wing':7}# крило від 1 до 9
 BRAKE_FRONT = SETUP['brake_front'] or CAR['brake_front']
 wing = SETUP['wing']-5
@@ -508,11 +426,9 @@ def physics_step(dt,steer,throttle,brake):
     F_max_f = surface_grip * N_f
     F_max_r = surface_grip * N_r * REAR_GRIP
     speed_start = speed
-    speed_start = speed
     ratio = gear_ratio(gear)
     direction = -1 if gear == -1 else 1
     rpm = max(wheel_rpm(speed, gear), IDLE)
-    a_drive = a_brake = a_eb = 0
     a_drive = a_brake = a_eb = 0
     if throttle > 0:
         a_drive = throttle*engine_torque(rpm)*ratio*F_DRIVE*EFF/R_WHEEL/MASS
@@ -619,6 +535,8 @@ def update():
         sin(camera_shake_time * 16 + 3.2),
     ) * SHAKE_ROT * power
     camera.fov = 70 + abs(speed) * 0.25
+    shift_lightup = rpm > REDLINE*0.93 and gear < len(GEARS) - 1
+    speedometer.color = color.red if shift_lightup else color.white
     speedometer.text = f'{abs(speed)*3.6:.0f} km/h rpm {rpm:.0f} gear {g}'
     progress=t+seg
     progress_t.text=f"{progress:.1f}"
