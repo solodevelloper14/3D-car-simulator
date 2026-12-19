@@ -23,7 +23,7 @@ finish_texture=load_texture('textures/finish.png')
 (fx, fz), (fx1, fz1) = dots[0], dots[1]
 finish=Entity(model='quad',texture=finish_texture,position=(fx, 0.02, fz),rotation=(90, degrees(atan2(fx1 - fx, fz1 - fz)), 0),scale=(road_width, 4),)   #повернута вздовж дороги
 # Машина
-CAR = CARS['bmw']# вибір машини в майбутньому
+CAR = CARS['ferrari']# вибір машини в майбутньому
 car = Entity()
 body = Entity(parent=car, model=CAR['model'], rotation_y=CAR['model_y'], shader=basic_lighting_shader)
 #Освітлення
@@ -275,11 +275,16 @@ TORQUE =CAR['torque']
 EFF = 0.9 #ККД трансмісії
 ENG_BRAKE=25
 OVERREV_K=20
+ENG_M=0.25
 REST = 0.2#скільки швидкості відбивається від стіни
 WALL_F = 0.3#скільки швидкості стіна гасить тертям
 PUSH = 0.15
 WALL_LIMIT=BARRIER_OFFSET-0.3
 gear = 0
+SHIFT_TIME=0.08
+ENGINE_RPM_RATE=20000
+eng_rpm = IDLE
+shift_timer=0
 ax_f = 0
 r=0
 def locate(x, z, c=None):
@@ -313,7 +318,7 @@ def surface(road_dist):
         return GRIP_DRY_TARMAC, ROLL_TARMAC
     return GRIP_DRY_GRASS, ROLL_GRASS
 def input(key):
-    global gear
+    global gear, shift_timer
     if key in ("e", "gamepad a"):
         delta = 1
     elif key in ("q", "gamepad b"):
@@ -328,6 +333,8 @@ def input(key):
     if -1 in (gear, new) and abs(speed) >= 5:
         return
     gear = new
+    if abs(speed)>1:
+        shift_timer = SHIFT_TIME
 def engine_torque(rpm):
     if rpm >= REDLINE:
         return 0
@@ -412,7 +419,7 @@ def wall_collision():
     v_side = vx*right.x + vz*right.z
     trauma = min(1, trauma - vc/IMPACT_SPEED_MAX)    
 def physics_step(dt,steer,throttle,brake):
-    global speed, v_side, r, ax_f, last_segment,road_dist, seg, t, steer_angle, alpha_r, rpm
+    global speed, v_side, r, ax_f, last_segment,road_dist, seg, t, steer_angle, alpha_r, rpm, shift_timer,eng_rpm
     road_dist, seg, t = locate(car.x, car.z, last_segment)
     last_segment = seg
     surface_grip, rolling = surface(road_dist)
@@ -427,11 +434,20 @@ def physics_step(dt,steer,throttle,brake):
     F_max_r = surface_grip * N_r * REAR_GRIP
     speed_start = speed
     ratio = gear_ratio(gear)
+    m_eff=MASS+ENG_M * (ratio * F_DRIVE / R_WHEEL) ** 2
     direction = -1 if gear == -1 else 1
-    rpm = max(wheel_rpm(speed, gear), IDLE)
+    wheels_rpm = max(wheel_rpm(speed, gear), IDLE)
+    if shift_timer > 0:
+        step = ENGINE_RPM_RATE * dt# зчеплення розімкнене
+        eng_rpm += clamp(wheels_rpm - eng_rpm, -step, step)# але не може змінитися миттєво
+    else:
+        eng_rpm = wheels_rpm# зчеплення замкнене
+    rpm = eng_rpm
     a_drive = a_brake = a_eb = 0
-    if throttle > 0:
-        a_drive = throttle*engine_torque(rpm)*ratio*F_DRIVE*EFF/R_WHEEL/MASS
+    if shift_timer > 0:
+        shift_timer = max(0, shift_timer - dt) #зчеплення розімкнене
+    elif throttle > 0:
+        a_drive = throttle*engine_torque(rpm)*ratio*F_DRIVE*EFF/R_WHEEL/m_eff
         if DRIVE_REAR > 0:
             a_drive = min(a_drive, TC_LIMIT*F_max_r/(MASS*DRIVE_REAR))
         if DRIVE_REAR < 1:
@@ -439,7 +455,7 @@ def physics_step(dt,steer,throttle,brake):
     else:
         x = rpm / REDLINE
         factor = x + OVERREV_K * max(0, x - 1)**2
-        a_eb = ENG_BRAKE*factor*ratio*F_DRIVE*EFF/R_WHEEL/MASS
+        a_eb = ENG_BRAKE*factor*ratio*F_DRIVE*EFF/R_WHEEL/m_eff
         if DRIVE_REAR > 0:
             a_eb = min(a_eb, 0.95*F_max_r/(MASS*DRIVE_REAR))
     if brake > 0:
